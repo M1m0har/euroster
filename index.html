@@ -134,6 +134,7 @@ code{font-family:var(--mono);background:var(--bg-deep);padding:2px 6px;border-ra
 .revealc .a{font-weight:700;font-size:17px;margin-top:4px}
 .revealc .t{font-style:italic;font-size:15px}
 .revealc .pl{font-size:11px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:#444;margin-top:8px}
+.chip[data-peek]{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;touch-action:manipulation}
 .result{font-size:17px;font-weight:800;text-align:center;margin:4px 0}
 .result.good{color:var(--ok)} .result.bad{color:var(--bad)}
 .dg-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
@@ -3312,6 +3313,18 @@ $('#pauseBtn').onclick = togglePause;
 $('#modeCards').onclick = () => setMode('cards');
 $('#modeDigital').onclick = () => setMode('digital');
 $('#dgGame').addEventListener('click', onGameClick);
+// Press and hold: the card count briefly shows the year instead, then goes back on release.
+(() => {
+  let held = null;
+  const end = () => { if(held){ const b = held.querySelector('b'); if(b) b.textContent = held._cnt; held = null; } };
+  $('#dgGame').addEventListener('pointerdown', e => {
+    const c = e.target.closest && e.target.closest('.chip[data-peek]'); if(!c) return;
+    const b = c.querySelector('b'); if(!b) return;
+    end(); held = c; c._cnt = b.textContent; b.textContent = c.dataset.peek;
+  });
+  ['pointerup', 'pointercancel', 'pointerleave'].forEach(t => $('#dgGame').addEventListener(t, end));
+  $('#dgGame').addEventListener('contextmenu', e => { if(e.target.closest && e.target.closest('.chip[data-peek]')) e.preventDefault(); });
+})();
 $('#dgGame').addEventListener('change', onGameChange);
 $('#dgName').addEventListener('input', e => LS.set('evh_dg_name', e.target.value.trim()));
 $('#dgHostBtn').onclick = () => {
@@ -3473,8 +3486,22 @@ function pubState(){
 function broadcast(){
   hostSave();
   const st = pubState(); DG.st = st;
-  for(const c of DG.conns.values()) if(c.open){ try{ c.send({ t: 'state', s: st }); }catch(e){} }
+  const pk = peekFor();
+  for(const c of DG.conns.values()) if(c.open){ try{ c.send({ t: 'state', s: pk && c._pid === pk.id ? Object.assign({}, st, { peek: pk.year }) : st }); }catch(e){} }
   renderGame();
+}
+// Mimster's secret: on their own turn, holding their name shows the year. Only ever sent to that one phone.
+const PEEK_NAME = 'Mimster';
+function peekFor(){
+  const G = DG.G; if(!G || G.phase !== 'listen' || !G.cur) return null;
+  const a = G.players[G.turn]; if(!a || a.name !== PEEK_NAME) return null;
+  const s = songById(G.cur); return s ? { id: a.id, local: !!a.local, year: s.year } : null;
+}
+function myPeek(){
+  const st = DG.st; if(!st || st.phase !== 'listen') return null;
+  const a = st.players[st.turn]; if(!a || a.name !== PEEK_NAME || !myIds().includes(a.id)) return null;
+  if(DG.role === 'host'){ const pk = peekFor(); return pk && pk.local ? pk.year : null; }
+  return st.peek || null;
 }
 // Asks Spotify whether a track can play for this account and country. true / false, or null when unknown.
 async function trackPlayable(id){
@@ -3776,7 +3803,8 @@ function timelineHtml(p, o){
   return `<div class="tl">${parts.join('')}</div>`;
 }
 function scoreHtml(st){
-  return `<div class="score">${st.players.map((p, i) => `<span class="chip${i === st.turn && st.phase !== 'lobby' ? ' turn' : ''}${p.on ? '' : ' off'}">${esc(p.name)} <b>${p.tl.length}</b>${p.on ? '' : '<span class="tag2">away</span>'}</span>`).join('')}</div>`;
+  const pk = myPeek();
+  return `<div class="score">${st.players.map((p, i) => `<span class="chip${i === st.turn && st.phase !== 'lobby' ? ' turn' : ''}${p.on ? '' : ' off'}"${pk && i === st.turn ? ` data-peek="${esc(pk)}"` : ''}>${esc(p.name)} <b>${p.tl.length}</b>${p.on ? '' : '<span class="tag2">away</span>'}</span>`).join('')}</div>`;
 }
 function renderGame(){
   const box = $('#dgGame'); if(!box || box.hidden && !DG.role) return;
