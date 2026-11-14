@@ -2820,6 +2820,8 @@ function updatePause(){ $('#pauseBtn').textContent = paused ? 'Resume' : 'Pause'
 // Starts a track on Spotify. Returns an error message, or '' when it worked.
 // The device that should play: whatever is playing right now wins, then the saved choice, then any device.
 let lastDev = '';
+// Spotify's "now playing" can lag a few seconds and still show the previous (looping) song.
+let lastPlayingId = '';
 async function targetDevice(){
   try{
     const r = await api('/me/player/devices'); if(!r.ok) return LS.get('evh_device', '');
@@ -2894,9 +2896,11 @@ async function playTrack(id){
     try{
       const r = await api('/me/player'); const p = r.status === 200 ? await r.json() : null;
       const it = p && p.item, same = sameSong(it, id, '');
-      if(p && p.is_playing && same){ spotifyRepeat('track'); return; }
-      const wrong = p && p.is_playing && it && !same;
-      if(!wrong && round < 1){ setTimeout(() => check(1), 3000); return; }
+      if(p && p.is_playing && same){ lastPlayingId = it.id || ''; spotifyRepeat('track'); return; }
+      const stale = !!(it && lastPlayingId && it.id === lastPlayingId);
+      const wrong = p && p.is_playing && it && !same && !stale;
+      // Never act on the first look: Spotify's status often lags. Give a stale status one more look as well.
+      if(round < 1 || (stale && round < 2)){ setTimeout(() => check(round + 1), 3000); return; }
       if(currentId !== id) return;
       if(wrong){ await spotifyPause(true); setMsg('Spotify can\'t play this card\'s song and jumped to another one, so it\'s paused. Put this card aside.'); }
       else setMsg(`Spotify didn't start the song${p && p.device ? ' on ' + p.device.name : ''}. Open Spotify there, start any song, then scan the card again.`);
@@ -3417,6 +3421,8 @@ $('#demoPending').onclick = () => showWelcome('pending');
    Other phones join through PeerJS and only ever see cards after they are revealed. */
 const PEERJS_SRC = 'https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js';
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+// One-time cleanup: an earlier version wrongly flagged songs as unplayable when Spotify's status lagged.
+try{ if(!LS.get('evh_bad_reset1', false)){ LS.del('evh_bad'); LS.set('evh_bad_reset1', true); } }catch(e){}
 const DG = { role: null, peer: null, conns: new Map(), conn: null, G: null, st: null, me: null, code: '',
   net: 'off', sel: null, chalAs: null, err: '', paused: false, retry: null, tries: 0, lock: null, endArmed: false };
 function rid(n, chars){ const a = new Uint8Array(n); crypto.getRandomValues(a); const c = chars || 'abcdefghijkmnpqrstuvwxyz23456789'; return Array.from(a, x => c[x % c.length]).join(''); }
@@ -3460,7 +3466,8 @@ function pubState(){
   const add = id => { const s = songById(id); if(s) cards[id] = [s.year, s.country, s.artist, s.title, s.place]; };
   G.players.forEach(p => p.tl.forEach(add));
   if(G.res) add(G.res.card);
-  return { code: G.code, phase: G.phase, target: G.target, n: G.n, turn: G.turn, place: G.place, chal: G.chal, res: G.res, winner: G.winner,
+  if(G.skipped) add(G.skipped.card);
+  return { code: G.code, phase: G.phase, target: G.target, n: G.n, turn: G.turn, place: G.place, chal: G.chal, res: G.res, skipped: G.skipped || null, winner: G.winner,
     left: G.deck.length, cards, players: G.players.map(p => ({ id: p.id, name: p.name, local: p.local, tl: p.tl, on: p.local || DG.conns.has(p.id) })) };
 }
 function broadcast(){
@@ -3497,7 +3504,7 @@ function sameSong(item, trackId, title){
   return !!a && !!w && (a === w || a.startsWith(w) || w.startsWith(a));
 }
 // Spotify can accept a play command without playing, or skip an unplayable track to the next song on its album.
-// Check after 2.5 s, and again after 5.5 s if it is still loading. A wrong song or silence moves on to the next card once.
+// Check after 2.5 s and decide after 5.5 s (8.5 s if Spotify still reports the previous song). A wrong song or silence moves on to the next card once.
 async function checkPlaying(trackId, n, card, attempt, round){
   round = round || 0;
   const G = DG.G;
@@ -3507,13 +3514,16 @@ async function checkPlaying(trackId, n, card, attempt, round){
     let p = null; if(r.status === 200){ try{ p = await r.json(); }catch(e){} }
     const item = p && p.item, s = songById(card);
     const same = sameSong(item, trackId, s && s.title);
-    if(p && p.is_playing && same){ spotifyRepeat('track'); return; }
+    if(p && p.is_playing && same){ lastPlayingId = item.id || ''; spotifyRepeat('track'); return; }
     if(!DG.G || DG.G.n !== n || DG.G.cur !== card) return;
-    const wrong = p && p.is_playing && item && !same;
-    if(!wrong && round < 1){ setTimeout(() => checkPlaying(trackId, n, card, attempt, 1), 3000); return; }
+    const stale = !!(item && lastPlayingId && item.id === lastPlayingId);
+    const wrong = p && p.is_playing && item && !same && !stale;
+    // Never act on the first look: Spotify's status often lags and still shows the previous song.
+    // If it still shows the previous song, give it one more look before deciding.
+    if(round < 1 || (stale && round < 2)){ setTimeout(() => checkPlaying(trackId, n, card, attempt, round + 1), 3000); return; }
     if(wrong || (p && p.device)){ if(s) markBad(s.key); }
     if(wrong) await spotifyPause(true);
-    if(attempt < 2 && G.phase === 'listen' && G.deck.length){ G.cur = G.deck.pop(); broadcast(); hostPlayCurrent(attempt + 1); return; }
+    if(attempt < 2 && G.phase === 'listen' && G.deck.length){ G.skipped = { card, by: 'auto' }; G.cur = G.deck.pop(); broadcast(); hostPlayCurrent(attempt + 1); return; }
     const dev = p && p.device ? p.device.name : '';
     const state = !p ? 'no device active' : (p.is_playing ? 'playing' : 'paused') + (item ? (same ? ', right song loaded' : ', a different song loaded') : ', no song loaded');
     DG.err = `Spotify didn't start the song${dev ? ' on ' + dev : ''} (${state}). Open Spotify on the device that should play, start any song, then tap Retry.`;
@@ -3522,7 +3532,7 @@ async function checkPlaying(trackId, n, card, attempt, round){
 }
 function drawCard(){
   const G = DG.G;
-  G.place = null; G.chal = []; G.res = null; G.n++;
+  G.place = null; G.chal = []; G.res = null; G.skipped = null; G.n++;
   if(!G.deck.length){ G.cur = null; G.phase = 'over'; G.winner = leaderId(); return; }
   G.cur = G.deck.pop(); G.phase = 'listen';
   hostPlayCurrent();
@@ -3610,9 +3620,13 @@ function hostAction(actor, a, host){
       G.res = { card: G.cur, ok: true, to: act.id, by: 'buy' }; insertSorted(act.tl, G.cur); G.cur = null; G.phase = 'reveal';
       if(act.tl.length >= G.target){ G.phase = 'over'; G.winner = act.id; }
       break;
-    case 'skip':
+    case 'skip': {
       if(stale || G.phase !== 'listen' || !(isActive || host)) return;
-      drawCard(); break;
+      const passed = G.cur;
+      drawCard();
+      if(passed && G.phase === 'listen') G.skipped = { card: passed, by: 'pass', who: act ? act.id : null };
+      break;
+    }
     case 'void': {
       // The wrong recording played: take the card back, drop the link on the host, and redo the turn.
       if(stale || (G.phase !== 'reveal' && G.phase !== 'over') || !(isActive || host) || !G.res) return;
@@ -3799,6 +3813,11 @@ function renderGame(){
   h += `<div class="card">${head}${scoreHtml(st)}`;
   const actName = act ? esc(act.name) : '';
   if(st.phase === 'listen'){
+    if(st.skipped){
+      const k = cardInfo(st.skipped.card);
+      const lbl = st.skipped.by === 'pass' ? `${st.skipped.who ? esc(nameOf(st.skipped.who)) + ' passed' : 'Passed'}` : 'Spotify couldn\'t play';
+      h += `<p class="small muted" style="margin:0 0 10px">${lbl}: <b>“${esc(k[3])}”</b> by ${esc(k[2])} (${esc(k[1])} ${esc(k[0])})</p>`;
+    }
     if(iAmActive){
       h += `<p class="dg-title">${host && mine.length > 1 ? actName + ', your turn' : 'Your turn'}</p><p class="muted small" style="margin:0">Listen, then tap where the song fits on your timeline.</p>`;
       h += timelineHtml(act, { pick: true, sel: DG.sel });
