@@ -3852,7 +3852,11 @@ function renderGame(){
       let line, cls;
       if(r.by === 'buy'){ line = `${who} took it with 3 tokens`; cls = 'good'; }
       else if(r.ok){ line = `Right! ${who} keeps it`; cls = 'good'; }
-      else if(r.by === 'chal'){ line = `Wrong! ${who} steals it`; cls = 'bad'; }
+      else if(r.by === 'chal'){
+        // Green on the stealer's own phone; red for everyone else.
+        const iStole = mine.includes(r.to) && !iAmActive;
+        line = iStole ? `Stolen! ${who} takes it` : `Wrong! ${who} steals it`; cls = iStole ? 'good' : 'bad';
+      }
       else { line = 'Wrong! The card is out'; cls = 'bad'; }
       h += `<div class="result ${cls}">${line}</div>`;
       h += `<div class="revealc" style="background:${tintFor(c[0])}"><div class="c">${esc(c[1])}</div><div class="y">${esc(c[0])}</div><div class="a">${esc(c[2])}</div><div class="t">“${esc(c[3])}”</div>${placeLabel(c[4]) ? `<div class="pl">${esc(placeLabel(c[4]))}</div>` : ''}</div>`;
