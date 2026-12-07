@@ -329,6 +329,8 @@ ol.steps li{margin:7px 0;font-size:14px}
           <button class="btn mini" id="noneBtn">Select none</button>
         </div>
       </div>
+      <div class="seg" role="group" aria-label="Show songs" id="songFilter"><span>Show</span><button data-sf="all">All</button><button data-sf="unlinked">Not linked</button><button data-sf="check">To check</button></div>
+      <p class="small muted" id="filterNote" hidden></p>
       <ul class="songs" id="songList"></ul>
     </div>
     <div class="card">
@@ -2043,7 +2045,7 @@ const BUILTIN = `
 0135|2003|United Kingdom|Jemini|Cry Baby|26|5PmYbatwMGlwR312TX4ki3
 0103|2004|Ukraine|Ruslana|Wild Dances|1|1Lav2Z3RKu71MJLIjQz4dQ
 0295|2004|Serbia and Montenegro|Željko Joksimović|Lane Moje|2|3Z5hKQfUtSkr4XLMXDB3IV
-0298|2004|Greece|Sakis Rouvas|Shake It|3|4qciobCg4w2xgsEcvgpKkc
+0298|2004|Greece|Sakis Rouvas|Shake It|3|2xagoLNhrbVA2fpOkxs2Ze
 0639|2004|Turkey|Athena|For Real|4|396G1KsZaa1Ui0QXFXx4Iw
 0407|2004|Cyprus|Lisa Andreas|Stronger Every Minute|5|64Jc7VKlOUgslRW1Y2jlZy
 0763|2004|Sweden|Lena Philipsson|It Hurts|6|6GsfMZzKZaUXlhDkZRuLe9
@@ -2184,11 +2186,11 @@ const BUILTIN = `
 0421|2009|Germany|Alex Swings Oscar Sings!|Miss Kiss Kiss Bang|20|38l3JLvwiF6FLWWihyzHwS
 0647|2009|Sweden|Malena Ernman|La Voix|21|7Kz4f9CgtAfbmPBMX5q2ZV
 0783|2009|Malta|Chiara|What If We|22|4fhhVUBjJpKPBCMqwaymLV
-0664|2009|Lithuania|Sasha Son|Love|23|3jbAzLVcHiI5hYSkcKe1Ty
+0664|2009|Lithuania|Sasha Son|Love|23|-
 0625|2009|Spain|Soraya|La Noche Es Para Mí (The Night Is For Me)|24
 0657|2009|Finland|Waldo's People|Lose Control|25|5UTkoeLEHv0zPy6XtKsCZK
 0151|2010|Germany|Lena|Satellite|1|2UjNsh4ipNrmog6wdS2JVv
-0793|2010|Turkey|maNga|We Could Be The Same|2|19BkfCQ8jcAlb33zf7jzVa
+0793|2010|Turkey|maNga|We Could Be The Same|2|1JzWdmqLRpqu2x6mfmxKjU
 0278|2010|Romania|Paula Seling & Ovi|Playing With Fire|3|0m3mkj4WTHkfrmHB6toUIK
 0229|2010|Denmark|Chanée & N'evergreen|In A Moment Like This|4|0MWW8RAML03zc4gjZqcxmL
 0324|2010|Azerbaijan|Safura|Drip Drop|5|0ADbA5DLDG7tvZayG26g9B
@@ -3088,10 +3090,24 @@ function matches(){ return Object.assign({}, builtinMatches(), LS.get('evh_match
 function excluded(){ return new Set(LS.get('evh_excluded', [])); }
 let fixOpen = null;
 
+// Song list filter: all, songs with no working link, or orange "check" matches.
+function songFilter(){ return LS.get('evh_songfilter', 'all'); }
+function passesFilter(mt, f){ return f === 'unlinked' ? !mt : f === 'check' ? !!(mt && !mt.sure) : true; }
 function renderSongs(){
-  const list = allSongs(), m = matches(), ex = excluded();
+  const list = allSongs(), m = matches(), ex = excluded(), f = songFilter();
+  const nUn = list.filter(s => !m[s.key]).length, nChk = list.filter(s => m[s.key] && !m[s.key].sure).length;
+  $$('#songFilter button').forEach(b => {
+    const k = b.dataset.sf;
+    b.classList.toggle('on', k === f);
+    b.textContent = k === 'all' ? `All (${list.length})` : k === 'unlinked' ? `Not linked (${nUn})` : `To check (${nChk})`;
+    if(k === 'check') b.hidden = !nChk && f !== 'check';
+  });
+  const shown = list.filter(s => passesFilter(m[s.key], f)).length;
+  $('#filterNote').hidden = f === 'all';
+  $('#filterNote').textContent = f === 'unlinked' ? (shown ? 'Songs with no working Spotify link. Tap Fix to paste one; fixed songs drop off this list.' : 'Every song has a link.') : (shown ? 'Matches that might be the wrong recording. Open the link to check, or tap Fix.' : 'Nothing left to check.');
   $('#songList').innerHTML = list.map((s, i) => {
     const mt = m[s.key];
+    if(!passesFilter(mt, f) && fixOpen !== i) return '';
     let status;
     if(mt === null) status = '<div class="m">Not on Spotify, skipped. Tap Fix if you know a link.</div>';
     else if(mt) status = `<div class="m ${mt.sure ? 'ok' : 'bad'}">${mt.sure ? '&#10003;' : 'Check:'} ${DEMO ? `<u>${esc(mt.name)} · ${esc(mt.artists)}</u>` : `<a href="https://open.spotify.com/track/${esc(mt.id)}" target="_blank" rel="noopener">${esc(mt.name)} · ${esc(mt.artists)}</a>`}</div>`;
@@ -3365,6 +3381,7 @@ $('#retryBtn').onclick = () => runMatching(true);
 $('#previewBtn').onclick = previewCards;
 $('#printBtn').onclick = printCards;
 ['#pSize','#pFlip','#pCut','#pTint'].forEach(id => $(id).addEventListener('change', savePrintOpts));
+$('#songFilter').addEventListener('click', e => { const k = e.target.dataset.sf; if(!k) return; LS.set('evh_songfilter', k); fixOpen = null; renderSongs(); });
 $('#allBtn').onclick = () => { LS.set('evh_excluded', []); renderSongs(); };
 $('#noneBtn').onclick = () => { LS.set('evh_excluded', allSongs().map(s => s.key)); renderSongs(); };
 $('#songList').addEventListener('change', e => {
