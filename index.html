@@ -157,6 +157,10 @@ code{font-family:var(--mono);background:var(--bg-deep);padding:2px 6px;border-ra
 .songs .m.bad{color:var(--warn)}
 .fixbox{display:flex;gap:8px;margin-top:8px}
 .fixbox input{flex:1;min-width:0}
+.fixbox.start{flex-wrap:wrap;align-items:center}
+.fixbox.start label{font-size:12px;color:var(--muted);flex:none}
+.fixbox.start input{flex:0 0 64px;text-align:center;font-variant-numeric:tabular-nums}
+.songs .m.st{color:var(--gold)}
 .progress{height:6px;background:var(--bg-deep);border-radius:3px;overflow:hidden;margin-top:12px}
 .progress div{height:100%;width:0;background:linear-gradient(90deg,var(--pink),var(--violet));transition:width .2s}
 .cardprev{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px}
@@ -329,7 +333,7 @@ ol.steps li{margin:7px 0;font-size:14px}
           <button class="btn mini" id="noneBtn">Select none</button>
         </div>
       </div>
-      <div class="seg" role="group" aria-label="Show songs" id="songFilter"><span>Show</span><button data-sf="all">All</button><button data-sf="unlinked">Not linked</button><button data-sf="check">To check</button></div>
+      <div class="seg" role="group" aria-label="Show songs" id="songFilter"><span>Show</span><button data-sf="all">All</button><button data-sf="unlinked">Not linked</button><button data-sf="check">To check</button><button data-sf="start">Start set</button></div>
       <p class="small muted" id="filterNote" hidden></p>
       <ul class="songs" id="songList"></ul>
     </div>
@@ -400,6 +404,7 @@ ol.steps li{margin:7px 0;font-size:14px}
         <option value="30">30 seconds in</option>
         <option value="random">At a random point (20 to 60 s)</option>
       </select>
+      <p class="muted small">Songs with their own start time (set under Cards &gt; Edit) count from there, so a spoken intro is skipped.</p>
     </div>
 
     <div class="card" id="demoTools" hidden>
@@ -2671,7 +2676,7 @@ function parseSongs(text, custom){
     if(p.length >= 6 && /^\d{1,5}$/.test(p[0]) && /^\d{4}$/.test(p[1])){ id = p[0].padStart(4, '0'); p = p.slice(1); }
     if(p.length < 4 || !/^\d{4}$/.test(p[0])) return null;
     n++;
-    return { id: id || (custom ? 'C' + String(n).padStart(3, '0') : String(n).padStart(4, '0')), year: +p[0], country: p[1], artist: p[2], title: p[3], place: p[4] || '', track: p[5] || '' };
+    return { id: id || (custom ? 'C' + String(n).padStart(3, '0') : String(n).padStart(4, '0')), year: +p[0], country: p[1], artist: p[2], title: p[3], place: p[4] || '', track: p[5] || '', start: Math.max(0, parseInt(p[6], 10) || 0) };
   }).filter(Boolean);
 }
 let _songs = null;
@@ -2845,15 +2850,15 @@ async function trackInfo(id){
 }
 // Since late October 2026 Spotify often accepts a plain track list but plays nothing and clears the player.
 // Starting the track inside its album (context + offset) avoids that.
-function playBody(id, info){
-  const pos = startOffset();
+function playBody(id, info, pos){
+  if(pos === undefined) pos = songStartForTrack(id) * 1000 + startOffset();
   if(info && info.album && info.album.uri && info.uri) return { context_uri: info.album.uri, offset: { uri: info.uri }, position_ms: pos };
   return { uris: ['spotify:track:' + id], position_ms: pos };
 }
-async function spotifyPlay(id){
+async function spotifyPlay(id, pos){
   if(DEMO) return '';
   try{
-    const body = playBody(id, await trackInfo(id));
+    const body = playBody(id, await trackInfo(id), pos);
     const dev = await targetDevice(); lastDev = dev;
     let r = await api('/me/player/play' + (dev ? '?device_id=' + encodeURIComponent(dev) : ''), { method: 'PUT', body });
     if(r.status === 404){
@@ -3087,36 +3092,53 @@ function builtinMatches(){
   return (_builtinM = o);
 }
 function matches(){ return Object.assign({}, builtinMatches(), LS.get('evh_matches', {})); }
+// Per-song start point in seconds, to skip spoken intros. Built-in values, overridden by ones set on this phone.
+function songStart(s){ const l = LS.get('evh_starts', {}); return s.key in l ? l[s.key] : (s.start || 0); }
+function songStartForTrack(id){
+  const m = matches(); const s = allSongs().find(x => m[x.key] && m[x.key].id === id);
+  return s ? songStart(s) : 0;
+}
+function fmtTime(sec){ sec = Math.max(0, Math.round(sec)); return Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0'); }
+function parseTime(t){
+  t = String(t || '').trim(); if(!t) return 0;
+  const m = t.match(/^(\d+)(?:[:.,](\d{1,2}))?$/); if(!m) return NaN;
+  return m[2] === undefined ? +m[1] : +m[1] * 60 + +m[2];
+}
 function excluded(){ return new Set(LS.get('evh_excluded', [])); }
 let fixOpen = null;
 
 // Song list filter: all, songs with no working link, or orange "check" matches.
 function songFilter(){ return LS.get('evh_songfilter', 'all'); }
-function passesFilter(mt, f){ return f === 'unlinked' ? !mt : f === 'check' ? !!(mt && !mt.sure) : true; }
+function passesFilter(mt, f, s){ return f === 'unlinked' ? !mt : f === 'check' ? !!(mt && !mt.sure) : f === 'start' ? songStart(s) > 0 : true; }
 function renderSongs(){
   const list = allSongs(), m = matches(), ex = excluded(), f = songFilter();
-  const nUn = list.filter(s => !m[s.key]).length, nChk = list.filter(s => m[s.key] && !m[s.key].sure).length;
+  const nUn = list.filter(s => !m[s.key]).length, nChk = list.filter(s => m[s.key] && !m[s.key].sure).length, nSt = list.filter(s => songStart(s) > 0).length;
   $$('#songFilter button').forEach(b => {
     const k = b.dataset.sf;
     b.classList.toggle('on', k === f);
-    b.textContent = k === 'all' ? `All (${list.length})` : k === 'unlinked' ? `Not linked (${nUn})` : `To check (${nChk})`;
+    b.textContent = k === 'all' ? `All (${list.length})` : k === 'unlinked' ? `Not linked (${nUn})` : k === 'check' ? `To check (${nChk})` : `Start set (${nSt})`;
     if(k === 'check') b.hidden = !nChk && f !== 'check';
+    if(k === 'start') b.hidden = !nSt && f !== 'start';
   });
-  const shown = list.filter(s => passesFilter(m[s.key], f)).length;
+  const shown = list.filter(s => passesFilter(m[s.key], f, s)).length;
   $('#filterNote').hidden = f === 'all';
-  $('#filterNote').textContent = f === 'unlinked' ? (shown ? 'Songs with no working Spotify link. Tap Fix to paste one; fixed songs drop off this list.' : 'Every song has a link.') : (shown ? 'Matches that might be the wrong recording. Open the link to check, or tap Fix.' : 'Nothing left to check.');
+  $('#filterNote').textContent = f === 'unlinked' ? (shown ? 'Songs with no working Spotify link. Tap Edit to paste one; fixed songs drop off this list.' : 'Every song has a link.') : f === 'check' ? (shown ? 'Matches that might be the wrong recording. Open the link to check, or tap Edit.' : 'Nothing left to check.') : (shown ? 'Songs that skip a spoken intro and start later.' : 'No start times set yet.');
   $('#songList').innerHTML = list.map((s, i) => {
     const mt = m[s.key];
-    if(!passesFilter(mt, f) && fixOpen !== i) return '';
+    if(!passesFilter(mt, f, s) && fixOpen !== i) return '';
     let status;
-    if(mt === null) status = '<div class="m">Not on Spotify, skipped. Tap Fix if you know a link.</div>';
+    if(mt === null) status = '<div class="m">Not on Spotify, skipped. Tap Edit if you know a link.</div>';
     else if(mt) status = `<div class="m ${mt.sure ? 'ok' : 'bad'}">${mt.sure ? '&#10003;' : 'Check:'} ${DEMO ? `<u>${esc(mt.name)} · ${esc(mt.artists)}</u>` : `<a href="https://open.spotify.com/track/${esc(mt.id)}" target="_blank" rel="noopener">${esc(mt.name)} · ${esc(mt.artists)}</a>`}</div>`;
     else status = '<div class="m">Not matched yet</div>';
-    const fix = fixOpen === i ? `<div class="fixbox"><input type="text" id="fixIn" placeholder="Paste a Spotify track link"><button class="btn mini" data-fixgo="${i}">Save</button><button class="btn mini" data-fixsearch="${i}">Search again</button></div>` : '';
+    const st = songStart(s);
+    if(st) status += `<div class="m st">Starts at ${fmtTime(st)}</div>`;
+    const fix = fixOpen === i ? `<div class="fixbox"><input type="text" id="fixIn" placeholder="Paste a Spotify track link"><button class="btn mini" data-fixgo="${i}">Save</button><button class="btn mini" data-fixsearch="${i}">Search again</button></div>` +
+      (mt ? `<div class="fixbox start"><label for="stIn">Start at</label><input type="text" inputmode="numeric" id="stIn" value="${fmtTime(st)}" aria-label="Start time, minutes:seconds"><button class="btn mini" data-stplay="${i}">Listen</button><button class="btn mini" data-stnow="${i}">Now</button><button class="btn mini" data-stsave="${i}">Save start</button></div>
+      <div class="m">To skip a spoken intro: tap Listen, tap Now when the music starts, then Save start.</div>` : '') : '';
     return `<li>
       <input type="checkbox" data-i="${i}" ${ex.has(s.key) ? '' : 'checked'} aria-label="Include ${esc(s.title)}">
       <div class="meta"><div class="t">${s.year} · ${esc(s.country)}</div><div>${esc(s.artist)} · ${esc(s.title)}</div>${status}${fix}</div>
-      <button class="btn mini" data-fix="${i}">${fixOpen === i ? 'Close' : 'Fix'}</button>
+      <button class="btn mini" data-fix="${i}">${fixOpen === i ? 'Close' : 'Edit'}</button>
     </li>`;
   }).join('');
   const inc = list.filter(s => !ex.has(s.key));
@@ -3395,7 +3417,41 @@ $('#songList').addEventListener('click', e => {
   if(d.fix !== undefined){ fixOpen = fixOpen === +d.fix ? null : +d.fix; renderSongs(); }
   else if(d.fixgo !== undefined) saveFix(+d.fixgo, false);
   else if(d.fixsearch !== undefined) saveFix(+d.fixsearch, true);
+  else if(d.stplay !== undefined) startListen(+d.stplay);
+  else if(d.stnow !== undefined) startNow(+d.stnow);
+  else if(d.stsave !== undefined) startSave(+d.stsave);
 });
+// Start time editor: listen from the typed time, grab Spotify's current position, save it for this song.
+let stListening = false;
+async function startListen(i){
+  const s = allSongs()[i], mt = matches()[s.key], sec = parseTime($('#stIn').value);
+  if(isNaN(sec)){ toast('Type the time as m:ss, for example 0:25'); return; }
+  if(DEMO){ stListening = true; toast('Playing from ' + fmtTime(sec)); return; }
+  if(!isConnected()){ toast('Connect Spotify in Settings first.'); return; }
+  const e = await spotifyPlay(mt.id, sec * 1000);
+  if(e){ toast(e); return; }
+  stListening = true; toast('Playing from ' + fmtTime(sec) + '. Tap Now when the music starts.');
+}
+async function startNow(i){
+  if(DEMO){ $('#stIn').value = fmtTime(12); return; }
+  try{
+    const r = await api('/me/player'); const p = r.status === 200 ? await r.json() : null;
+    if(!p || !p.item){ toast('Nothing is playing. Tap Listen first.'); return; }
+    const mt = matches()[allSongs()[i].key];
+    if(mt && !sameSong(p.item, mt.id, allSongs()[i].title)){ toast('Spotify is playing a different song. Tap Listen first.'); return; }
+    // Round down a little so the first note isn't clipped.
+    $('#stIn').value = fmtTime(Math.max(0, Math.floor(p.progress_ms / 1000) - 1));
+    await spotifyPause(true); stListening = false;
+  }catch(e){ toast(e.message); }
+}
+async function startSave(i){
+  const s = allSongs()[i], sec = parseTime($('#stIn').value);
+  if(isNaN(sec)){ toast('Type the time as m:ss, for example 0:25'); return; }
+  const l = LS.get('evh_starts', {}); l[s.key] = sec; LS.set('evh_starts', l);
+  if(stListening && !DEMO){ await spotifyPause(true); }
+  stListening = false; fixOpen = null; renderSongs();
+  toast(sec ? 'Starts at ' + fmtTime(sec) : 'Starts from the beginning');
+}
 $('#saveCustom').onclick = () => {
   const txt = $('#customSongs').value;
   LS.set('evh_custom', txt); _songs = null; _builtinM = null; renderSongs(); toast(parseSongs(txt).length + ' custom songs saved');
@@ -4023,13 +4079,14 @@ document.addEventListener('visibilitychange', () => {
 
 /* ---------- Export song links ---------- */
 function exportText(){
-  const m = LS.get('evh_matches', {}), b = builtinMatches(), lines = ['EUROSTER-LINKS v1'];
+  // One line per song: card:track (or - for not on Spotify), plus @seconds when it has a start time.
+  const m = LS.get('evh_matches', {}), b = builtinMatches(), lines = ['EUROSTER-LINKS v2'];
   let n = 0;
   allSongs().forEach(s => {
     if(!/^\d+$/.test(s.id)) return;
-    const mt = s.key in m ? m[s.key] : b[s.key];
-    if(mt === undefined) return;
-    lines.push(s.id + ':' + (mt ? mt.id : '-')); n++;
+    const mt = s.key in m ? m[s.key] : b[s.key], st = songStart(s);
+    if(mt === undefined && !st) return;
+    lines.push(s.id + ':' + (mt === undefined ? '' : mt ? mt.id : '-') + (st ? '@' + st : '')); n++;
   });
   return { text: lines.join('\n') + '\n', n };
 }
