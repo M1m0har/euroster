@@ -3507,7 +3507,7 @@ $('#demoPending').onclick = () => showWelcome('pending');
    Other phones join through PeerJS and only ever see cards after they are revealed. */
 const PEERJS_SRC = 'https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js';
 // Game codes are silly words, so they're easy to shout across the room.
-const CODE_WORDS = 'DOUZE DISCO FUNKY FUNK JAZZY ZESTY SASSY GLITZ GLAM BLING DIVA DIVAS KAZOO YODEL POLKA TANGO SALSA SAMBA MAMBO LIMBO CONGA BONGO BANJO TUBA TUTU TOGA SPUD TOFU NACHO TACO PIZZA KEBAB GOUDA BRIE FETA PESTO PRAWN SQUID GOOSE LLAMA OTTER PANDA SLOTH YETI GECKO MOOSE DODO HIPPO RHINO CAMEL KOALA LEMUR SNAIL HONK BOING SPLAT KAPOW ZOOM WHOMP BLOOP BOOP ZONK ZING OOMPH MOIST BURP BLEP SNOOT SNACK WONKY LOOPY DIZZY FIZZY FUZZY PERKY SILLY DORKY NERDY JELLY HOWDY AHOY'.split(' ');
+const CODE_WORDS = 'DOUZE DISCO FUNKY JAZZY ZESTY SASSY GLITZ BLING DIVAS KAZOO YODEL POLKA TANGO SALSA SAMBA MAMBO LIMBO CONGA BONGO BANJO NACHO PIZZA KEBAB GOUDA PESTO PRAWN SQUID GOOSE LLAMA OTTER PANDA SLOTH GECKO MOOSE HIPPO RHINO CAMEL KOALA LEMUR SNAIL BOING SPLAT KAPOW WHOMP BLOOP OOMPH MOIST SNOOT SNACK WONKY LOOPY DIZZY FIZZY FUZZY PERKY SILLY DORKY NERDY JELLY HOWDY'.split(' ');
 function pickCode(){ const last = LS.get('evh_dg_lastcode', ''); let c; do { c = CODE_WORDS[crypto.getRandomValues(new Uint32Array(1))[0] % CODE_WORDS.length]; } while(c === last); LS.set('evh_dg_lastcode', c); return c; }
 // One-time cleanup: an earlier version wrongly flagged songs as unplayable when Spotify's status lagged.
 try{ if(!LS.get('evh_bad_reset1', false)){ LS.del('evh_bad'); LS.set('evh_bad_reset1', true); } }catch(e){}
@@ -3785,7 +3785,7 @@ async function hostStartPeer(){
 function clientSave(){ LS.set('evh_dg_client', { code: DG.code, pid: DG.me, name: DG.name, ts: Date.now() }); }
 async function clientJoin(code, name){
   code = String(code || '').toUpperCase().replace(/0/g, 'O').replace(/1/g, 'I').replace(/[^A-Z0-9]/g, '');
-  if(code.length !== 5){ dgMsg('Game codes have 5 letters and numbers.'); return; }
+  if(code.length !== 5){ dgMsg('Game codes have 5 letters.'); return; }
   if(!name){ dgMsg('Type your name first.'); $('#dgName').focus(); return; }
   if(DEMO){ dgMsg('Joining another phone is off in the preview. Try hosting instead.'); return; }
   DG.role = 'client'; DG.code = code; DG.name = name;
